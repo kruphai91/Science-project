@@ -41,6 +41,10 @@ const CONFIG = {
   // ให้ข้ามไปลำดับถัดไปก่อน (0 = ปิดเพดาน เคร่งครัดตามลำดับ) ถ้าทุกลำดับติดเพดานหมดจึงยอมให้เกินและแจ้งในหมายเหตุ
   BALANCE_MARGIN: 2,
 
+  // ไม่จัดนิสิตฝึกสอน (สาขาวิชาในชีต "ครู" = ข้อความนี้) เป็นครูสอนแทน (เว้นว่าง '' = จัดได้)
+  // คาบที่นิสิตสอนร่วมกับครูพี่เลี้ยงอยู่แล้วยังนับเป็น "สอนร่วมอยู่แล้ว" ตามเดิม
+  TRAINEE_DEPT: 'นิสิตฝึกสอน',
+
   // จำกัดภาระของครูที่ถูกจัดสอนแทนในหนึ่งวัน (0 = ไม่จำกัด)
   // MAX_PERIODS_PER_DAY: จำนวนคาบสอนรวมต่อวัน (คาบสอนปกติ + คาบสอนแทน) ไม่เกินค่านี้
   // MAX_CONSECUTIVE_SUB: จำนวนคาบสอนแทนที่ติดกันได้สูงสุด (2 = ไม่จัดติดกัน 3 คาบขึ้นไป)
@@ -348,6 +352,7 @@ function runAssignment_(dayValue, absentInput, reasons) {
     // 6) จัดครูสอนแทนทีละคาบ
     //    รอบแรก: ให้ครูสาขาเดียวกันก่อน  รอบสอง: คาบที่ยังไม่มีคน ใช้ครูสาขาอื่น
     //    ทุกครั้งเลือกคนที่ยอดสอนแทนน้อยที่สุด และนับยอดทันทีเพื่อกระจายภาระ
+    const eligible = teachers.filter(function (t) { return !isTrainee_(t.dept); });   // ครูที่เลือกเป็นครูสอนแทนได้
     const periods = [];
     tasks.forEach(function (t) { if (periods.indexOf(t.period) === -1) periods.push(t.period); });
     periods.sort(comparePeriod_);
@@ -355,9 +360,9 @@ function runAssignment_(dayValue, absentInput, reasons) {
       // tier: 1-5 ตามลำดับใน CONFIG; level 0 = ต้องผ่านทั้งเพดานคาบต่อวันและกฎคาบติดกัน, 1 = ผ่อนกฎคาบติดกัน, 2 = ผ่อนทั้งหมด
       // useCap: ข้ามครูที่ยอดสอนแทนสูงกว่าค่าเฉลี่ยเกิน BALANCE_MARGIN
       const pick = function (slot, tier, level, useCap) {
-        const avg = teachers.reduce(function (s, t) { return s + t.count; }, 0) / (teachers.length || 1);
+        const avg = eligible.reduce(function (s, t) { return s + t.count; }, 0) / (eligible.length || 1);
         const cap = useCap && CONFIG.BALANCE_MARGIN > 0 ? avg + CONFIG.BALANCE_MARGIN : Infinity;
-        const free = teachers.filter(function (t) {
+        const free = eligible.filter(function (t) {
           if (unavailable[t.name] || (busy[p] && busy[p][t.name])) return false;
           if (tierFor_(teaches[t.name], t, slot) !== tier) return false;
           if (t.count > cap) return false;
@@ -761,6 +766,10 @@ function setupSheets() {
 const TIER_LABELS = ['', '1 วิชาเดียวกัน/ระดับเดียวกัน', '2 วิชาเดียวกัน/ต่างระดับ', '3 ระดับเดียวกัน/ต่างวิชา',
   '4 เคยลามาก่อน', '5 ครูที่ว่าง'];
 
+function isTrainee_(dept) {
+  return !!CONFIG.TRAINEE_DEPT && norm_(dept) === norm_(CONFIG.TRAINEE_DEPT);
+}
+
 /** ระดับชั้นจากช่อง "ชั้น" เช่น "6/8" -> "6", "ม.4/1" -> "4", "เลือก ม.5" -> "5" (ไม่พบ = '') */
 function levelOf_(cls) {
   const s = norm_(cls);
@@ -831,12 +840,13 @@ function writeSummary_(ss) {
         last[sub] = day;      // แถวเรียงตามเวลาบันทึก แถวท้ายสุดคือครั้งล่าสุด
       });
     }
-    const avg = teachers.length ? teachers.reduce(function (s, t) { return s + t.term; }, 0) / teachers.length : 0;
+    const pool = teachers.filter(function (t) { return !isTrainee_(t.dept); });
+    const avg = pool.length ? pool.reduce(function (s, t) { return s + t.term; }, 0) / pool.length : 0;
     const m = CONFIG.BALANCE_MARGIN;
     const head = ['ครู', 'สาขา', 'วันที่ลา', 'ไปราชการ/ไม่ว่าง (วัน)', 'สอนแทนภาคเรียนนี้ (คาบ)',
       'สอนแทนสะสมทั้งหมด (คาบ)', 'สอนแทนล่าสุด', 'เทียบค่าเฉลี่ย'];
     const rows = teachers.map(function (t) {
-      const st = m > 0 && t.term > avg + m ? 'สูงกว่าค่าเฉลี่ย' : (m > 0 && t.term < avg - m ? 'ต่ำกว่าค่าเฉลี่ย' : 'ปกติ');
+      const st = isTrainee_(t.dept) ? 'นิสิต (ไม่จัดสอนแทน)' : m > 0 && t.term > avg + m ? 'สูงกว่าค่าเฉลี่ย' : (m > 0 && t.term < avg - m ? 'ต่ำกว่าค่าเฉลี่ย' : 'ปกติ');
       return [t.name, t.dept, Object.keys(leaveDays[t.name] || {}).length, Object.keys(otherDays[t.name] || {}).length,
         t.term, total[t.name] || 0, last[t.name] || '-', st];
     });
